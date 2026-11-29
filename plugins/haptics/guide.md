@@ -1,4 +1,4 @@
-Vibrates an Android tablet when you press dashboard controls, turns its screen off with the PC and starts an Artemis stream when the PC wakes. It talks to the tablet over ADB.
+Vibrates an Android tablet when you press dashboard controls, turns its screen off with the PC and starts an Artemis stream when the tablet unlocks. It talks to the tablet over ADB.
 
 Vibration needs Android 12 or newer and a vibration motor.
 
@@ -27,7 +27,7 @@ Move the dashboard onto the tablet screen.
 - **Lock with PC** sends the Android sleep key when Windows suspends or ends the session. Set a tablet screen lock and choose when it locks after the screen turns off.
 - **Artemis host** is the paired PC's name as shown in Artemis. A blank host opens the Artemis PC list.
 - **Artemis app** defaults to Apollo's built-in **Virtual Display**. For a custom entry such as **Desktop**, use its exact name and enable **Always create Virtual Display** for it in Apollo.
-- **Launch Artemis on wake or connect** starts that stream when the PC resumes or ADB connects.
+- **Launch Artemis on wake or connect** starts that stream when you unlock the tablet, the PC resumes or ADB connects. If the tablet is locked, the stream waits for you to unlock it.
 - **USB tethering** gives Apollo and Artemis a network over the cable if the tablet supports it.
 
 ## If it does not connect

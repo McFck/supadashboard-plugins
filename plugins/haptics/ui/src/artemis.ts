@@ -7,6 +7,37 @@ export const USB_TETHERING_FAILED = 'Could not enable USB tethering';
 const PACKAGE = 'com.limelight.noir';
 export type Tablet = { adb: string; serial: string };
 
+const runTabletShell = ({ adb, serial }: Tablet, args: string[]) =>
+  pluginProcess.run('haptics', adb, ['-s', serial, 'shell', ...args], 5000);
+
+export const wakeTablet = (tablet: Tablet) => runTabletShell(tablet, ['input', 'keyevent', '224']);
+
+export async function readTabletScreen(tablet: Tablet) {
+  try {
+    const result = await runTabletShell(tablet, ['dumpsys', 'window', 'policy']);
+    if (result.code !== 0) {
+      return;
+    }
+    // The display can be off before Android starts showing the keyguard.
+    const keyguard = result.stdout.split(/^[ \t]*KeyguardServiceDelegate[ \t]*\r?$/m)[1];
+    const screen = keyguard?.match(/^[ \t]+screenState=(SCREEN_STATE_\w+)[ \t]*\r?$/m)?.[1];
+    if (screen === 'SCREEN_STATE_OFF') {
+      return 'asleep';
+    }
+    if (screen === 'SCREEN_STATE_TURNING_ON' || screen === 'SCREEN_STATE_TURNING_OFF') {
+      return 'blocked';
+    }
+    if (screen === 'SCREEN_STATE_ON') {
+      const showing = keyguard?.match(/^[ \t]+showing=(true|false)[ \t]*\r?$/m)?.[1];
+      if (showing !== undefined) {
+        return showing === 'true' ? 'blocked' : 'unlocked';
+      }
+    }
+  } catch {
+    // ADB can disconnect during a probe. An unknown reading does not count as an unlock.
+  }
+}
+
 // adb shell joins its arguments into an Android shell command.
 const shellQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 
@@ -36,19 +67,17 @@ export function artemisLaunchArgs(host: string, app: string): string[] {
   ];
 }
 
-export async function openArtemis({ adb, serial }: Tablet, host: string, app: string) {
+export async function openArtemis(tablet: Tablet, host: string, app: string) {
   try {
-    const run = (args: string[]) =>
-      pluginProcess.run('haptics', adb, ['-s', serial, 'shell', ...args], 5000);
-    const packages = await run(['pm', 'list', 'packages', PACKAGE]);
+    const packages = await runTabletShell(tablet, ['pm', 'list', 'packages', PACKAGE]);
     if (packages.code !== 0) {
       return ARTEMIS_LAUNCH_FAILED;
     }
     if (!packages.stdout.split(/\r?\n/).some((line) => line.trim() === `package:${PACKAGE}`)) {
       return ARTEMIS_NOT_INSTALLED;
     }
-    await run(['input', 'keyevent', '224']);
-    const launch = await run(artemisLaunchArgs(host, app));
+    await wakeTablet(tablet);
+    const launch = await runTabletShell(tablet, artemisLaunchArgs(host, app));
     if (launch.code !== 0 || !/^Status: ok\s*$/m.test(launch.stdout)) {
       return ARTEMIS_LAUNCH_FAILED;
     }

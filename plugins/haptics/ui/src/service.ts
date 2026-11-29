@@ -6,7 +6,13 @@ import {
   type PluginProcessEvent,
 } from '@supadashboard/kit';
 import { adbCandidates, parseDevices, pickDevice, powerOffArgs, validSerial } from './adb';
-import { enableUsbTethering, openArtemis, type Tablet } from './artemis';
+import {
+  enableUsbTethering,
+  openArtemis,
+  readTabletScreen,
+  wakeTablet,
+  type Tablet,
+} from './artemis';
 import { isPulseKind, STRENGTHS, type HapticsConfig } from './haptics';
 import { Limiter, pulseMillis } from './pulse';
 
@@ -67,7 +73,9 @@ export class HapticsService {
   private disposed = false;
   private syncing = false;
   private transportLost = false;
-  private lastRecoveryLaunch: { tablet: Tablet; resumed: boolean; at: number } | undefined;
+  private waitingForUnlock = false;
+  private lastRecoveryLaunch:
+    { tablet: Tablet; trigger: 'connect' | 'resume' | 'unlock'; at: number } | undefined;
   private readonly limiter = new Limiter();
   private readonly timer = setInterval(() => this.poll(), RECONNECT_MS);
   /** Serializes connecting, so the poll and `configure` never open two shells. */
@@ -192,33 +200,70 @@ export class HapticsService {
       await this.drop();
       return;
     }
-    const connected = !sameTablet(oldTablet, tablet);
-    const launch = config.artemis && (connected || transportLost || resumed || !previous?.artemis);
-    const tether = config.artemis && config.usbTethering && (launch || !previous?.usbTethering);
-    if (tether) {
+    await this.syncArtemis(tablet, config, previous, {
+      resumed,
+      connected: transportLost || !sameTablet(oldTablet, tablet),
+    });
+    if (this.link.kind === 'found' && !this.disposed) {
+      await this.startShell(tablet);
+    }
+  }
+
+  private async syncArtemis(
+    tablet: Tablet,
+    config: HapticsConfig,
+    previous: HapticsConfig | undefined,
+    { resumed, connected }: { resumed: boolean; connected: boolean },
+  ) {
+    if (!config.artemis) {
+      this.waitingForUnlock = false;
+      return;
+    }
+    const screen = await readTabletScreen(tablet);
+    if (this.disposed) {
+      return;
+    }
+    const unlocked = this.waitingForUnlock && screen === 'unlocked';
+    if (screen !== undefined) {
+      this.waitingForUnlock = screen !== 'unlocked';
+    }
+    const recovering = resumed || connected;
+    const requested = recovering || !previous?.artemis;
+    const launch = !this.waitingForUnlock && (requested || unlocked);
+    if (config.usbTethering && (launch || !previous?.usbTethering)) {
       this.report(await enableUsbTethering(tablet));
     }
-    const recovering = resumed || transportLost || (connected && previous?.artemis === true);
+    if (this.disposed) {
+      return;
+    }
     const last = this.lastRecoveryLaunch;
-    // A resume can also drop ADB. Coalesce those two triggers for the same tablet.
+    const trigger = resumed ? 'resume' : 'connect';
+    // PC resume, tablet unlock and ADB reconnect can arrive during the same recovery.
     const duplicate =
       recovering &&
-      last?.tablet.serial === tablet.serial &&
-      last.tablet.adb === tablet.adb &&
-      last.resumed !== resumed &&
+      last !== undefined &&
+      sameTablet(last.tablet, tablet) &&
+      last.trigger !== trigger &&
       Date.now() - last.at < LAUNCH_DEBOUNCE_MS;
     if (duplicate) {
       this.lastRecoveryLaunch = undefined;
     }
-    if (launch && !this.disposed && !duplicate) {
+    if (requested && screen === 'asleep' && !duplicate) {
+      const result = await wakeTablet(tablet).catch(() => undefined);
+      if (result?.code !== 0) {
+        this.report('Could not wake tablet');
+      }
+    }
+    if (launch && (!duplicate || unlocked)) {
       const failure = await openArtemis(tablet, config.artemisHost, config.artemisApp);
-      if (!failure && recovering && previous?.artemis) {
-        this.lastRecoveryLaunch = { tablet, resumed, at: Date.now() };
+      if (!failure && (recovering || unlocked) && previous?.artemis) {
+        this.lastRecoveryLaunch = {
+          tablet,
+          trigger: unlocked ? 'unlock' : trigger,
+          at: Date.now(),
+        };
       }
       this.report(failure);
-    }
-    if (this.link.kind === 'found' && !this.disposed) {
-      await this.startShell(tablet);
     }
   }
 
@@ -262,10 +307,9 @@ export class HapticsService {
   /** Callers drop the shell first when the tablet changes. */
   private setTablet(tablet: Tablet | undefined) {
     const changed = this.tabletReady() !== (tablet !== undefined);
-    if (!tablet) {
-      this.link = { kind: 'none' };
-    } else if (!sameTablet(tablet, linkedTablet(this.link))) {
-      this.link = { kind: 'found', tablet };
+    if (!sameTablet(tablet, linkedTablet(this.link))) {
+      this.waitingForUnlock = false;
+      this.link = tablet ? { kind: 'found', tablet } : { kind: 'none' };
     }
     if (changed) {
       void emitPluginEvent(PLUGIN, 'tablet-ready', this.tabletReady()).catch(console.warn);

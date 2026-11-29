@@ -1,8 +1,10 @@
-import { pluginProcess } from '@supadashboard/kit';
+import type { pluginProcess } from '@supadashboard/kit';
 import { afterEach, expect, it, vi } from 'vitest';
 import { artemisLaunchArgs, enableUsbTethering, hasUsbTethering } from './artemis';
 
-vi.mock('@supadashboard/kit', () => ({ pluginProcess: { run: vi.fn() } }));
+const { run } = vi.hoisted(() => ({ run: vi.fn<typeof pluginProcess.run>() }));
+
+vi.mock('@supadashboard/kit', () => ({ pluginProcess: { run } }));
 
 afterEach(() => {
   vi.resetAllMocks();
@@ -21,7 +23,6 @@ it.each([
 });
 
 it('leaves a tethered USB connection alone', async () => {
-  const run = vi.mocked(pluginProcess.run);
   run.mockResolvedValue({ code: 0, stdout: 'ncm,adb\n' });
 
   await expect(enableUsbTethering({ adb: 'adb.exe', serial: 'TABLET' })).resolves.toBeUndefined();
@@ -30,7 +31,6 @@ it('leaves a tethered USB connection alone', async () => {
 
 it('verifies tethering after a USB reset interrupts ADB', async () => {
   vi.useFakeTimers();
-  const run = vi.mocked(pluginProcess.run);
   run
     .mockResolvedValueOnce({ code: 0, stdout: 'adb\n' })
     .mockRejectedValueOnce(new Error('ADB disconnected'))

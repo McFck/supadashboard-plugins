@@ -1,6 +1,6 @@
 {
   "id": "haptics",
-  "version": "2.3.0",
+  "version": "2.3.1",
   "api": 2,
   "permissions": { "process": ["adb.exe"] }
 }

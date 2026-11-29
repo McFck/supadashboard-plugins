@@ -12,7 +12,7 @@ vi.mock('@supadashboard/kit', () => ({
     spawn: vi.fn(),
     onPowerOff: vi.fn(),
     write: vi.fn(),
-    kill: vi.fn(),
+    kill: vi.fn().mockResolvedValue(undefined),
   },
   toast: { error: vi.fn() },
 }));
@@ -88,6 +88,64 @@ it('launches on wake with ADB still connected and on a fast replug with the same
     expect(launches()).toBe(3);
   } finally {
     replug();
+    service.destroy();
+  }
+});
+
+it.each([
+  { scenario: 'with the PC already awake', resume: false },
+  { scenario: 'after the PC resumes', resume: true },
+])('opens Virtual Display once after the tablet unlocks $scenario', async ({ resume }) => {
+  vi.useFakeTimers();
+  const run = vi.mocked(pluginProcess.run);
+  let policy = '';
+  const setScreen = (screen: 'OFF' | 'ON', showing: boolean) => {
+    policy = `  KeyguardServiceDelegate\r\n   showing=${showing}\r\n   screenState=SCREEN_STATE_${screen}\r\n`;
+  };
+  run.mockImplementation(async (_plugin, _adb, args) => {
+    if (args[0] === 'devices') {
+      return { code: 0, stdout: 'List of devices attached\nTABLET\tdevice\n' };
+    }
+    if (args.includes('dumpsys')) {
+      return { code: 0, stdout: policy };
+    }
+    return { code: 0, stdout: 'package:com.limelight.noir\nStatus: ok\n' };
+  });
+  vi.mocked(pluginProcess.spawn).mockResolvedValue(1);
+  const launches = () => run.mock.calls.filter(([, , args]) => args.includes('am'));
+  const service = new HapticsService();
+  try {
+    setScreen('ON', false);
+    await service.configure(
+      toConfig({
+        ...DEFAULTS,
+        enabled: true,
+        artemis: true,
+        artemisHost: 'PC',
+        adbPath: 'adb.exe',
+      }),
+    );
+    expect(launches()).toHaveLength(1);
+
+    setScreen('OFF', false);
+    if (resume) {
+      await service.resume();
+      expect(run.mock.calls.filter(([, , args]) => args.includes('224'))).toHaveLength(2);
+      expect(launches()).toHaveLength(1);
+    }
+    await vi.advanceTimersByTimeAsync(5000);
+    setScreen('ON', true);
+    await vi.advanceTimersByTimeAsync(5000);
+    policy = '';
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(launches()).toHaveLength(1);
+
+    setScreen('ON', false);
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(launches()).toHaveLength(2);
+    expect(launches()[1][2]).toContain("'Virtual Display'");
+    expect(pluginProcess.spawn).toHaveBeenCalledTimes(1);
+  } finally {
     service.destroy();
   }
 });

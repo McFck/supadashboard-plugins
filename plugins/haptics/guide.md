@@ -33,6 +33,7 @@ Move the dashboard onto the tablet screen.
 ## If it does not connect
 
 - Run `adb devices` from the platform-tools folder. The tablet should show as `device`. If it says `unauthorized`, accept the prompt on the tablet.
+- After three consecutive failures to reach ADB, discovery pauses. Turn **Tablet** off and back on, or resume the PC, to try again.
 - If Artemis does not find the stream, open the host's app list in Artemis once so it can look up the stream by name.
 - Unlock the tablet if Android shows its lock screen.
 - If the USB tethering switch fails, turn on USB tethering in Android settings or use Wi-Fi.

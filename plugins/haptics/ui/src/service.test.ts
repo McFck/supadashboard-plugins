@@ -1,4 +1,4 @@
-import { pluginProcess, type PluginProcessEvent } from '@supadashboard/kit';
+import { pluginProcess, toast, type PluginProcessEvent } from '@supadashboard/kit';
 import { afterEach, expect, it, vi } from 'vitest';
 import { HapticsService } from './service';
 import { DEFAULTS, toConfig } from './settings';
@@ -79,6 +79,51 @@ it('auto-opens Artemis when ADB takes six seconds to start after boot', async ()
     await vi.advanceTimersByTimeAsync(6000);
     await expect(connected).resolves.toBe(true);
     expect(run.mock.calls.filter(([, , args]) => args.includes('am'))).toHaveLength(1);
+  } finally {
+    service.destroy();
+  }
+});
+
+it('stops failed ADB discovery after three attempts and retries when Windows resumes', async () => {
+  vi.useFakeTimers();
+  const run = vi.mocked(pluginProcess.run);
+  run.mockRejectedValue(new Error('The program timed out'));
+  vi.mocked(pluginProcess.spawn).mockResolvedValue(1);
+  const service = new HapticsService();
+  try {
+    await expect(
+      service.configure(toConfig({ ...DEFAULTS, enabled: true, adbPath: 'adb.exe' })),
+    ).resolves.toBe(false);
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(run).toHaveBeenCalledTimes(3);
+    expect(toast.error).toHaveBeenCalledTimes(1);
+
+    await service.resume();
+    expect(run).toHaveBeenCalledTimes(4);
+    run.mockResolvedValue({ code: 0, stdout: 'List of devices attached\nTABLET\tdevice\n' });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(service.tabletReady()).toBe(true);
+  } finally {
+    service.destroy();
+  }
+});
+
+it('keeps looking for a tablet when ADB is healthy and the tablet is unplugged', async () => {
+  vi.useFakeTimers();
+  const run = vi.mocked(pluginProcess.run);
+  run.mockResolvedValue({ code: 0, stdout: 'List of devices attached\n' });
+  vi.mocked(pluginProcess.spawn).mockResolvedValue(1);
+  const service = new HapticsService();
+  try {
+    await expect(
+      service.configure(toConfig({ ...DEFAULTS, enabled: true, adbPath: 'adb.exe' })),
+    ).resolves.toBe(false);
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(toast.error).not.toHaveBeenCalled();
+
+    run.mockResolvedValue({ code: 0, stdout: 'List of devices attached\nTABLET\tdevice\n' });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(service.tabletReady()).toBe(true);
   } finally {
     service.destroy();
   }

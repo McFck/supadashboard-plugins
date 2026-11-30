@@ -18,6 +18,7 @@ import { Limiter, pulseMillis } from './pulse';
 
 const PLUGIN = 'haptics';
 const RECONNECT_MS = 5000;
+const MAX_DISCOVERY_FAILURES = 3;
 const LAUNCH_DEBOUNCE_MS = 8000;
 const sameDevice = (a: HapticsConfig, b: HapticsConfig) =>
   a.enabled === b.enabled && a.adbPath === b.adbPath && a.serial === b.serial;
@@ -72,12 +73,13 @@ export class HapticsService {
   private armed: Tablet | undefined;
   private disposed = false;
   private syncing = false;
+  private discoveryFailures = 0;
   private transportLost = false;
   private waitingForUnlock = false;
   private lastRecoveryLaunch:
     { tablet: Tablet; trigger: 'connect' | 'resume' | 'unlock'; at: number } | undefined;
   private readonly limiter = new Limiter();
-  private readonly timer = setInterval(() => this.poll(), RECONNECT_MS);
+  private timer: ReturnType<typeof setInterval> | undefined;
   /** Serializes connecting, so the poll and `configure` never open two shells. */
   private queue: Promise<unknown> = Promise.resolve();
 
@@ -94,6 +96,7 @@ export class HapticsService {
         await this.armPowerOff();
       }
       this.config = next;
+      this.resetDiscovery();
       await this.connectAndArm(previous);
       return this.tabletReady();
     });
@@ -114,7 +117,11 @@ export class HapticsService {
       return true;
     });
 
-  resume = () => this.enqueue(() => this.connectAndArm(this.config, true));
+  resume = () =>
+    this.enqueue(() => {
+      this.resetDiscovery();
+      return this.connectAndArm(this.config, true);
+    });
 
   pulse = (params: unknown) => {
     const kind = isRecord(params) ? params.kind : undefined;
@@ -133,7 +140,7 @@ export class HapticsService {
 
   destroy() {
     this.disposed = true;
-    clearInterval(this.timer);
+    this.stopPolling();
     void this.enqueue(async () => {
       await this.drop();
       this.setTablet(undefined);
@@ -162,6 +169,20 @@ export class HapticsService {
     }
   }
 
+  private resetDiscovery() {
+    this.discoveryFailures = 0;
+    if (this.config?.enabled && !this.disposed) {
+      this.timer ??= setInterval(() => this.poll(), RECONNECT_MS);
+    } else {
+      this.stopPolling();
+    }
+  }
+
+  private stopPolling() {
+    clearInterval(this.timer);
+    this.timer = undefined;
+  }
+
   private poll() {
     if (!this.config?.enabled || this.syncing) {
       return;
@@ -176,7 +197,7 @@ export class HapticsService {
 
   private async connectAndArm(previous: HapticsConfig | undefined, resumed = false) {
     const config = this.config;
-    if (!config?.enabled || this.disposed) {
+    if (!config?.enabled || this.disposed || this.discoveryFailures >= MAX_DISCOVERY_FAILURES) {
       return;
     }
     const oldTablet = linkedTablet(this.link);
@@ -273,12 +294,18 @@ export class HapticsService {
         // A cold ADB server must finish its initial USB scan before listing devices.
         const listing = await pluginProcess.run(PLUGIN, candidate, ['devices'], 10_000);
         if (listing.code === 0) {
+          this.discoveryFailures = 0;
           const serial = pickDevice(parseDevices(listing.stdout), config.serial);
           return serial && validSerial(serial) ? { adb: candidate, serial } : undefined;
         }
       } catch {
         // The executable or its server may be unavailable. Try the next candidate.
       }
+    }
+    this.discoveryFailures++;
+    if (this.discoveryFailures === MAX_DISCOVERY_FAILURES) {
+      this.stopPolling();
+      this.report('ADB connection paused');
     }
   }
 

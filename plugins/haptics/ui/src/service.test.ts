@@ -50,6 +50,40 @@ it('keeps PC lock available when the vibration shell cannot start', async () => 
   }
 });
 
+it('auto-opens Artemis when ADB takes six seconds to start after boot', async () => {
+  vi.useFakeTimers();
+  const run = vi.mocked(pluginProcess.run);
+  run.mockImplementation(async (_plugin, _adb, args, timeout) => {
+    if (args[0] === 'devices') {
+      const startup = 6000;
+      await new Promise<void>((resolve) => setTimeout(resolve, Math.min(timeout, startup)));
+      if (timeout < startup) {
+        throw new Error('The program timed out');
+      }
+      return { code: 0, stdout: 'List of devices attached\nTABLET\tdevice\n' };
+    }
+    return { code: 0, stdout: 'package:com.limelight.noir\nStatus: ok\n' };
+  });
+  vi.mocked(pluginProcess.spawn).mockResolvedValue(1);
+  const service = new HapticsService();
+  try {
+    const connected = service.configure(
+      toConfig({
+        ...DEFAULTS,
+        enabled: true,
+        artemis: true,
+        artemisHost: 'PC',
+        adbPath: 'adb.exe',
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(6000);
+    await expect(connected).resolves.toBe(true);
+    expect(run.mock.calls.filter(([, , args]) => args.includes('am'))).toHaveLength(1);
+  } finally {
+    service.destroy();
+  }
+});
+
 it('launches on wake with ADB still connected and on a fast replug with the same serial', async () => {
   vi.useFakeTimers();
   const run = vi.mocked(pluginProcess.run);

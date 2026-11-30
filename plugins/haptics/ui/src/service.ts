@@ -270,13 +270,14 @@ export class HapticsService {
   private async findTablet(config: HapticsConfig): Promise<Tablet | undefined> {
     for (const candidate of adbCandidates(config.adbPath)) {
       try {
-        const listing = await pluginProcess.run(PLUGIN, candidate, ['devices'], 5000);
+        // A cold ADB server must finish its initial USB scan before listing devices.
+        const listing = await pluginProcess.run(PLUGIN, candidate, ['devices'], 10_000);
         if (listing.code === 0) {
           const serial = pickDevice(parseDevices(listing.stdout), config.serial);
           return serial && validSerial(serial) ? { adb: candidate, serial } : undefined;
         }
       } catch {
-        // This candidate is not installed; the next one may be.
+        // The executable or its server may be unavailable. Try the next candidate.
       }
     }
   }

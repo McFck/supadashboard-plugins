@@ -28,15 +28,12 @@ function render() {
   });
 }
 
-function show({ status: state, saved = false, pending = false }) {
+function show({ status: state, saved = false }) {
   status.textContent = labels[state] ?? labels.offline;
-  if (pending) {
-    status.textContent = 'Unpairing';
-  }
   status.dataset.state = state;
-  form.hidden = state === 'paired' || pending;
+  form.hidden = state === 'paired';
   unpair.hidden = !saved;
-  unpair.disabled = busy || pending;
+  unpair.disabled = busy;
 }
 
 function changed() {
@@ -93,10 +90,9 @@ chrome.runtime.onMessage.addListener((message, sender) => {
   if (
     sender.id === chrome.runtime.id &&
     !sender.tab &&
-    fields(message, 'status', 'saved', 'pending') &&
+    fields(message, 'status', 'saved') &&
     typeof message.status === 'string' &&
     typeof message.saved === 'boolean' &&
-    typeof message.pending === 'boolean' &&
     !busy
   ) {
     show(message);

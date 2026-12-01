@@ -1,12 +1,21 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
+  import { prefersReducedMotion } from 'svelte/motion';
+  import { SvelteSet } from 'svelte/reactivity';
   import { Icon, type ControlConfig, type PluginBrowserAction } from '@supadashboard/kit';
   import DisplayMenu from './DisplayMenu.svelte';
   import { displayTargets } from './display-targets';
-  import { tabOrientation, tabWindows, type BrowserTab } from './tabs';
+  import {
+    tabOrientation,
+    tabWindows,
+    verticalColumns,
+    verticalRowCount,
+    type BrowserTab,
+  } from './tabs';
   import { TabGestures } from './tab-gestures.svelte';
   import { displayNames, webCompanion } from './webcompanion.svelte';
 
+  const PENDING_TIMEOUT_MS = 1500;
   const colors = {
     grey: '#a2a9b5',
     blue: '#78a8f8',
@@ -26,8 +35,16 @@
   const horizontal = $derived(tabOrientation(control?.options) === 'horizontal');
   let viewport = $state<HTMLElement>();
   let track = $state<HTMLElement>();
+  let viewportWidth = $state(0);
+  let viewportHeight = $state(0);
   let gestures = $state<TabGestures>();
+  const columns = $derived(
+    horizontal ? 1 : verticalColumns(viewportWidth, viewportHeight, verticalRowCount(windows)),
+  );
   let pending = $state<number | null>(null);
+  let pendingTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastPress: { tab: number; x: number; y: number } | null = null;
+  const brokenFavicons = new SvelteSet<string>();
   const active = $derived(pending ?? browser?.activeTab);
   const multiDisplay = $derived((browser?.displays.length ?? 0) > 1);
   let menu = $state.raw<{
@@ -36,6 +53,7 @@
     displays: ReturnType<typeof displayTargets>;
   } | null>(null);
   onMount(() => webCompanion.mount());
+  onDestroy(() => clearTimeout(pendingTimer));
   $effect(() => {
     if (viewport && track) {
       const actions = new TabGestures(viewport, track, horizontal, send, openMenu);
@@ -43,11 +61,80 @@
       return () => actions.destroy();
     }
   });
+  // Hold optimistic active tab until Chrome's snapshot catches up (prevents A -> B -> A -> B flicker).
+  $effect(() => {
+    if (pending === null) {
+      return;
+    }
+    const target = pending;
+    if (
+      !browser ||
+      browser.activeTab === target ||
+      !browser.tabs.some((entry) => entry.id === target)
+    ) {
+      clearTimeout(pendingTimer);
+      pendingTimer = undefined;
+      pending = null;
+    }
+  });
 
-  async function select(tab: number) {
+  function spawnRipple(tabNode: Element | null, tabId: number) {
+    if (prefersReducedMotion.current || !(tabNode instanceof HTMLElement)) {
+      return;
+    }
+    const layer = tabNode.querySelector<HTMLElement>('.ripple-layer');
+    if (!layer) {
+      return;
+    }
+    const rect = tabNode.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) {
+      return;
+    }
+    const x = lastPress?.tab === tabId ? lastPress.x - rect.left : rect.width / 2;
+    const y = lastPress?.tab === tabId ? lastPress.y - rect.top : rect.height / 2;
+    const diameter = Math.max(
+      1,
+      2 *
+        Math.max(
+          Math.hypot(x, y),
+          Math.hypot(rect.width - x, y),
+          Math.hypot(x, rect.height - y),
+          Math.hypot(rect.width - x, rect.height - y),
+        ),
+    );
+    const wave = document.createElement('span');
+    wave.className = 'ripple-wave';
+    wave.style.left = `${x}px`;
+    wave.style.top = `${y}px`;
+    wave.style.width = `${diameter}px`;
+    wave.style.height = `${diameter}px`;
+    layer.append(wave);
+    const animation = wave.animate(
+      [
+        { transform: 'translate(-50%, -50%) scale(0)', opacity: 0.12 },
+        { transform: 'translate(-50%, -50%) scale(1)', opacity: 0 },
+      ],
+      { duration: 320, easing: 'ease-out', fill: 'forwards' },
+    );
+    const cleanup = () => wave.remove();
+    void animation.finished.then(cleanup, cleanup);
+  }
+
+  async function select(tab: number, trigger: HTMLElement | null) {
+    spawnRipple(trigger?.closest('.tab') ?? null, tab);
+    lastPress = null;
+    clearTimeout(pendingTimer);
     pending = tab;
-    await webCompanion.action({ kind: 'select_tab', tab });
-    if (pending === tab) {
+    pendingTimer = setTimeout(() => {
+      if (pending === tab) {
+        pending = null;
+      }
+      pendingTimer = undefined;
+    }, PENDING_TIMEOUT_MS);
+    const ok = await webCompanion.action({ kind: 'select_tab', tab });
+    if (!ok && pending === tab) {
+      clearTimeout(pendingTimer);
+      pendingTimer = undefined;
       pending = null;
     }
   }
@@ -78,26 +165,26 @@
 </script>
 
 {#snippet favicon(tab: BrowserTab)}
+  {@const iconUrl = tab.favicon && !brokenFavicons.has(tab.favicon) ? tab.favicon : null}
   <span
     class="favicon"
     aria-hidden="true"
     data-tab-icon
   >
-    {tab.title.trim().charAt(0).toUpperCase() || '·'}
-    {#key tab.favicon}
-      {#if tab.favicon}
-        <img
-          src={tab.favicon}
-          alt=""
-          width="20"
-          height="20"
-          draggable={false}
-          onerror={(event) => {
-            event.currentTarget.setAttribute('hidden', '');
-          }}
-        />
-      {/if}
-    {/key}
+    {#if iconUrl}
+      <img
+        src={iconUrl}
+        alt=""
+        width="20"
+        height="20"
+        draggable={false}
+        onerror={() => {
+          brokenFavicons.add(iconUrl);
+        }}
+      />
+    {:else}
+      {tab.title.trim().charAt(0).toUpperCase() || '·'}
+    {/if}
   </span>
 {/snippet}
 
@@ -106,12 +193,17 @@
     class="tab"
     class:pinned={tab.pinned}
     class:current={tab.id === active}
+    class:pressing={tab.id === gestures?.pressing}
     class:dragging={tab.id === gestures?.dragging}
     data-drop={tab.id === gestures?.drop?.anchor ? gestures.drop.side : undefined}
     data-drop-axis={tab.id === gestures?.drop?.anchor ? gestures.drop.axis : undefined}
     data-tab-id={tab.id}
     data-tab-lane={`${tab.window}:${tab.group ?? (tab.pinned ? 'pinned' : 'ungrouped')}`}
   >
+    <span
+      class="ripple-layer"
+      aria-hidden="true"
+    ></span>
     <button
       type="button"
       class="select"
@@ -120,8 +212,13 @@
       title={tab.title}
       aria-pressed={tab.id === active}
       aria-keyshortcuts={`${horizontal ? 'Alt+ArrowLeft Alt+ArrowRight' : 'Alt+ArrowUp Alt+ArrowDown'}${multiDisplay ? ' Shift+F10' : ''}`}
+      onpointerdown={(event) => {
+        if (event.isPrimary && event.button === 0) {
+          lastPress = { tab: tab.id, x: event.clientX, y: event.clientY };
+        }
+      }}
       onkeydown={(event) => gestures?.key(event)}
-      onclick={() => select(tab.id)}
+      onclick={(event) => select(tab.id, event.currentTarget)}
     >
       {@render favicon(tab)}
       {#if !tab.pinned}
@@ -146,8 +243,13 @@
 
 <div
   bind:this={viewport}
+  bind:clientWidth={viewportWidth}
+  bind:clientHeight={viewportHeight}
+  data-swipe-x={horizontal ? 'true' : undefined}
   class="tile-content browser-tabs"
   class:horizontal
+  class:multi={!horizontal && columns > 1}
+  style:--cols={columns}
   role="region"
   aria-label="Browser tabs"
 >
@@ -249,6 +351,8 @@
     flex-direction: column;
     gap: var(--gap);
     padding: var(--pad);
+    will-change: transform;
+    contain: layout style;
   }
   .window {
     display: grid;
@@ -268,14 +372,30 @@
     border-radius: var(--inner);
     color: var(--muted-foreground);
     transition:
-      background-color 120ms,
-      box-shadow 120ms,
-      transform 120ms;
+      background-color 120ms ease-out,
+      color 120ms ease-out,
+      transform 120ms ease-out;
+  }
+  .ripple-layer {
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    overflow: hidden;
+    border-radius: inherit;
+    pointer-events: none;
+  }
+  .ripple-layer :global(.ripple-wave) {
+    position: absolute;
+    border-radius: 50%;
+    background: #fff;
+    pointer-events: none;
   }
   .select,
   .close,
   .group-header {
     all: unset;
+    position: relative;
+    z-index: 1;
     box-sizing: border-box;
     display: flex;
     align-items: center;
@@ -300,8 +420,11 @@
     opacity: 1;
     background: color-mix(in oklab, var(--foreground) 8%, transparent);
   }
-  .tab:not(.dragging) .select:active {
-    background: color-mix(in oklab, var(--foreground) 5%, transparent);
+  .tab.pressing:not(.dragging) {
+    background: color-mix(in oklab, var(--foreground) 6%, transparent);
+  }
+  .tab.current.pressing:not(.dragging) {
+    background: color-mix(in oklab, var(--foreground) 12%, var(--tile-surface));
   }
   .select:focus-visible,
   .close:focus-visible,
@@ -329,12 +452,9 @@
     color: var(--foreground);
   }
   .favicon img {
-    position: absolute;
-    inset: 4px;
     width: 20px;
     height: 20px;
     object-fit: contain;
-    background: var(--tile-surface);
   }
   /* A long press on the icon's whole corner of the row opens the display menu, not just on the 28 px glyph. */
   .tab:not(.pinned) .favicon::before {
@@ -425,6 +545,33 @@
   }
   .tab[data-drop-axis='x'][data-drop='after']::after {
     inset: 6px calc(var(--gap) / -2 - 1.5px) 6px auto;
+  }
+  .multi {
+    --row: 46px;
+  }
+  .multi .window,
+  .multi .group {
+    grid-template-columns: repeat(var(--cols), minmax(0, 1fr));
+  }
+  .multi .pinned-strip,
+  .multi .group,
+  .multi .group-header {
+    grid-column: 1 / -1;
+  }
+  .multi .select {
+    gap: 8px;
+    padding-inline: 10px 2px;
+  }
+  .multi .close {
+    width: 40px;
+  }
+  .multi .title {
+    font-size: 14px;
+    line-height: 18px;
+  }
+  .multi .group-header {
+    min-height: 40px;
+    padding-inline: 12px 10px;
   }
   .horizontal .track {
     display: grid;

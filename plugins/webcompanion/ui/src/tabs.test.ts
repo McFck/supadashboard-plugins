@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { displayTargets } from './display-targets';
-import { tabWindows } from './tabs';
+import { tabWindows, verticalColumns, verticalRowCount } from './tabs';
 
 const tab = (id: number, extra: object = {}) => ({
   id,
@@ -79,4 +79,26 @@ it('matches mixed-DPI displays before falling back to display order', () => {
     { id: 'left', label: 'Side' },
     { id: 'top', label: 'Upper' },
   ]);
+});
+
+it('packs overflowing vertical tab lists into 2 or 3 columns when width allows', () => {
+  expect(verticalColumns(300, 240, 12)).toBe(1);
+  expect(verticalColumns(600, 240, 4)).toBe(1);
+  expect(verticalColumns(600, 240, 5)).toBe(2);
+  expect(verticalColumns(600, 240, 16)).toBe(2);
+  expect(verticalColumns(880, 240, 8)).toBe(2);
+  expect(verticalColumns(880, 240, 9)).toBe(3);
+  expect(
+    verticalRowCount(
+      tabWindows({
+        kind: 'connected',
+        tabs: [tab(1, { pinned: true }), tab(2), tab(3, { group: 1 }), tab(4, { group: 1 })],
+        activeTab: 2,
+        groups: [{ id: 1, window: 1, title: 'Work', color: 'blue', collapsed: false }],
+        media: null,
+        suspended: false,
+        displays: [],
+      }),
+    ),
+  ).toBe(5);
 });

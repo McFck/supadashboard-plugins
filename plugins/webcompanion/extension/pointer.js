@@ -17,42 +17,83 @@
   let hide;
   const clamp = (value, size) => Math.round(Math.max(0, Math.min(value, size - 1, 32767)));
 
+  const FOCUSABLE =
+    'a[href],button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),summary,[contenteditable]:not([contenteditable="false"]),[tabindex]:not([tabindex="-1"])';
+  const NATIVE_CLICK =
+    'a[href],label,summary,input[type="checkbox"],input[type="radio"],button[type="submit"],input[type="submit"]';
+
   function targetAt(x, y) {
-    let target = document.elementFromPoint(x, y);
-    for (
-      let child = target?.shadowRoot?.elementFromPoint(x, y);
-      child && child !== target;
-      child = target.shadowRoot?.elementFromPoint(x, y)
-    ) {
-      target = child;
+    let doc = document;
+    let win = window;
+    let localX = x;
+    let localY = y;
+    let target = doc.elementFromPoint(localX, localY);
+    for (let depth = 0; depth < 16 && target; depth++) {
+      if (target.shadowRoot) {
+        const child = target.shadowRoot.elementFromPoint(localX, localY);
+        if (child && child !== target) {
+          target = child;
+          continue;
+        }
+      }
+      if (target.tagName === 'IFRAME') {
+        try {
+          const frameDoc = target.contentDocument;
+          const frameWin = target.contentWindow;
+          if (frameDoc && frameWin) {
+            const rect = target.getBoundingClientRect();
+            const nextX = localX - rect.left;
+            const nextY = localY - rect.top;
+            const inner = frameDoc.elementFromPoint(nextX, nextY);
+            if (inner) {
+              doc = frameDoc;
+              win = frameWin;
+              localX = nextX;
+              localY = nextY;
+              target = inner;
+              continue;
+            }
+          }
+        } catch {
+          // Cross-origin iframes cannot be pierced from a top-frame content script.
+        }
+      }
+      break;
     }
-    return target;
+    return target ? { target, win, x: localX, y: localY } : null;
   }
 
-  function event(target, type, buttons, relatedTarget = null) {
+  function event(target, type, buttons, relatedTarget = null, point = null) {
+    const win = point?.win ?? target.ownerDocument?.defaultView ?? window;
+    const clientX = point ? point.x : last.x;
+    const clientY = point ? point.y : last.y;
     const moving = /(?:move|over|out|enter|leave)$/.test(type);
     const boundary = /(?:enter|leave)$/.test(type);
     const options = {
       bubbles: !boundary,
       composed: !boundary,
       cancelable: !boundary,
-      view: window,
-      clientX: last.x,
-      clientY: last.y,
+      view: win,
+      clientX,
+      clientY,
+      screenX: Math.round((win.screenX ?? 0) + clientX),
+      screenY: Math.round((win.screenY ?? 0) + clientY),
       button: 0,
       buttons,
       relatedTarget,
-      detail: type === 'click' ? 1 : 0,
+      detail: /^(?:mousedown|mouseup|click)$/.test(type) ? 1 : 0,
     };
+    const PointerCtor = win.PointerEvent ?? PointerEvent;
+    const MouseCtor = win.MouseEvent ?? MouseEvent;
     const synthetic = type.startsWith('pointer')
-      ? new PointerEvent(type, {
+      ? new PointerCtor(type, {
           ...options,
           button: moving ? -1 : 0,
           pointerId: 1,
           pointerType: 'mouse',
           isPrimary: true,
         })
-      : new MouseEvent(type, options);
+      : new MouseCtor(type, options);
     return target.dispatchEvent(synthetic);
   }
 
@@ -63,6 +104,35 @@
       node = node.parentElement ?? node.getRootNode().host ?? null;
     }
     return nodes;
+  }
+
+  function commonAncestor(downPath, upPath) {
+    for (const node of upPath) {
+      if (node.isConnected && downPath.includes(node)) {
+        return node;
+      }
+    }
+    return downPath.find((node) => node.isConnected) ?? null;
+  }
+
+  function focusTarget(target) {
+    const doc = target.ownerDocument ?? document;
+    const win = doc.defaultView ?? window;
+    const match = path(target).find(
+      (node) => node instanceof win.HTMLElement && node.matches(FOCUSABLE),
+    );
+    if (match) {
+      match.focus({ preventScroll: true });
+    } else if (doc.activeElement instanceof win.HTMLElement && doc.activeElement !== doc.body) {
+      doc.activeElement.blur();
+    }
+  }
+
+  function nativeActivatable(target) {
+    const win = target.ownerDocument?.defaultView ?? window;
+    return path(target).find(
+      (node) => node instanceof win.HTMLElement && node.matches(NATIVE_CLICK),
+    );
   }
 
   function hover(target) {
@@ -130,28 +200,31 @@
   }
 
   function moveTarget() {
-    const target = targetAt(last.x, last.y);
-    hover(target);
-    if (target) {
-      const receiver = pressed?.isConnected ? pressed : target;
-      event(receiver, 'pointermove', pressed ? 1 : 0);
-      event(receiver, 'mousemove', pressed ? 1 : 0);
+    const hit = targetAt(last.x, last.y);
+    hover(hit?.target ?? null);
+    if (hit) {
+      const receiver = pressed?.isConnected ? pressed : hit.target;
+      event(receiver, 'pointermove', pressed ? 1 : 0, null, hit);
+      event(receiver, 'mousemove', pressed ? 1 : 0, null, hit);
     }
   }
 
-  function down(target) {
+  function down(hit) {
+    const target = hit.target;
     pressed = target;
-    if (event(target, 'pointerdown', 1)) {
-      event(target, 'mousedown', 1);
+    const pointerAllowed = event(target, 'pointerdown', 1, null, hit);
+    const mouseAllowed = pointerAllowed ? event(target, 'mousedown', 1, null, hit) : false;
+    if (pointerAllowed && mouseAllowed && target.isConnected) {
+      focusTarget(target);
     }
   }
 
-  function up(cancelled = false) {
+  function up(cancelled = false, hit = null) {
     const target = pressed;
     pressed = undefined;
     if (target?.isConnected) {
-      event(target, cancelled ? 'pointercancel' : 'pointerup', 0);
-      event(target, 'mouseup', 0);
+      event(target, cancelled ? 'pointercancel' : 'pointerup', 0, null, hit);
+      event(target, 'mouseup', 0, null, hit);
     }
   }
 
@@ -172,7 +245,7 @@
     'scroll',
     () => {
       if (last && host.isConnected) {
-        hover(targetAt(last.x, last.y));
+        hover(targetAt(last.x, last.y)?.target ?? null);
       }
     },
     true,
@@ -190,30 +263,39 @@
     if (!point) {
       return false;
     }
-    const target = targetAt(point.x, point.y);
+    const hit = targetAt(point.x, point.y);
     show(point);
-    hover(target);
-    if (!target) {
+    hover(hit?.target ?? null);
+    if (!hit) {
       return false;
     }
     switch (action.kind) {
       case 'begin':
         globalThis.webcompanionHover.prepare();
-        event(target, 'mousemove', 0);
+        event(hit.target, 'mousemove', 0, null, hit);
         return true;
       case 'down':
-        down(target);
+        down(hit);
         return true;
       case 'up':
-        up();
+        up(false, hit);
         return true;
-      case 'click':
-        down(target);
-        up();
-        if (target.isConnected && targetAt(last.x, last.y) === target) {
-          event(target, 'click', 0);
+      case 'click': {
+        const downPath = path(hit.target);
+        down(hit);
+        up(false, hit);
+        const after = targetAt(last.x, last.y);
+        const clickTarget = commonAncestor(downPath, after ? path(after.target) : []);
+        if (clickTarget?.isConnected) {
+          const activatable = nativeActivatable(clickTarget);
+          if (activatable) {
+            activatable.click();
+          } else {
+            event(clickTarget, 'click', 0, null, after ?? hit);
+          }
         }
         return true;
+      }
     }
   }
 

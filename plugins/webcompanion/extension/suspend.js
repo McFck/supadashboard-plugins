@@ -1,7 +1,24 @@
 import { website } from './protocol.js';
 
 const key = 'webcompanionSuspendedMedia';
+const SCRIPT_TIMEOUT_MS = 1500;
 let pending = Promise.resolve();
+
+function withTimeout(promise, ms) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Script timed out')), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
+}
 
 async function read() {
   const stored = await chrome.storage.session.get(key);
@@ -58,14 +75,31 @@ async function changePlayers(suspend) {
   return paused.size === 0;
 }
 
-const canScript = (tab) => website(tab.url);
+const canScript = (tab) =>
+  !tab.discarded && !tab.frozen && tab.status !== 'unloaded' && Boolean(website(tab.url));
 
-function changeTabPlayers(tab, suspend) {
-  return chrome.scripting.executeScript({
-    target: { tabId: tab.id, allFrames: true },
-    func: changePlayers,
-    args: [suspend],
-  });
+async function changeTabPlayers(tab, suspend) {
+  const run = (target) =>
+    withTimeout(
+      chrome.scripting.executeScript({
+        target: { tabId: tab.id, ...target },
+        func: changePlayers,
+        args: [suspend],
+      }),
+      SCRIPT_TIMEOUT_MS,
+    );
+  // Run the top frame alongside allFrames so one stalled subframe cannot hide top-frame media.
+  const results = await Promise.allSettled([run({ frameIds: [0] }), run({ allFrames: true })]);
+  const frames = results
+    .filter((result) => result.status === 'fulfilled')
+    .flatMap((result) => result.value ?? []);
+  if (!frames.length) {
+    const failure = results.find((result) => result.status === 'rejected');
+    if (failure) {
+      throw failure.reason;
+    }
+  }
+  return frames;
 }
 
 async function suspendTab(tab, state) {
@@ -89,7 +123,7 @@ async function resumeTab(tab, state) {
   const entry = state[tab.id];
   if (entry.paused && canScript(tab)) {
     const frames = await changeTabPlayers(tab, false);
-    entry.paused = frames.some(({ result }) => result !== true);
+    entry.paused = frames.some(({ result }) => result === false);
   } else {
     entry.paused = false;
   }

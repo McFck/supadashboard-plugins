@@ -17,9 +17,11 @@ const holdSlopPx = 16;
 
 export class TabGestures {
   dragging = $state<number | null>(null);
+  pressing = $state<number | null>(null);
   drop = $state<Drop>();
   #gesture: Gesture = { kind: 'idle' };
   #lifetime = new AbortController();
+  #pressListeners: AbortController | null = null;
   #scroll: KineticScroll;
   #position = 0;
   #hold: ReturnType<typeof setTimeout> | undefined;
@@ -120,10 +122,21 @@ export class TabGestures {
       icon: event.target.closest<HTMLElement>('[data-tab-icon]'),
     };
     this.#gesture = press;
+    this.pressing = source.id;
+    // Track window-level moves/releases while pending so a host page swipe capturing on an ancestor cancels hold & press.
+    const pressListeners = new AbortController();
+    this.#pressListeners = pressListeners;
+    const winCapture = { capture: true, signal: pressListeners.signal };
+    window.addEventListener('pointermove', this.#move, winCapture);
+    window.addEventListener('pointerup', this.#up, winCapture);
+    window.addEventListener('pointercancel', this.#cancel, winCapture);
     this.#hold = setTimeout(() => {
       if (this.#gesture !== press || !source.node.isConnected) {
         return;
       }
+      this.#pressListeners?.abort();
+      this.#pressListeners = null;
+      this.pressing = null;
       this.#scroll.scrollTo(this.#position, false);
       this.#suppressClick = true;
       if (press.icon?.isConnected && this.iconHold(source.id, press.icon)) {
@@ -226,8 +239,11 @@ export class TabGestures {
   #reset() {
     clearTimeout(this.#hold);
     cancelAnimationFrame(this.#frame);
+    this.#pressListeners?.abort();
+    this.#pressListeners = null;
     this.#frame = 0;
     this.#gesture = { kind: 'idle' };
+    this.pressing = null;
     this.dragging = null;
     this.drop = undefined;
   }

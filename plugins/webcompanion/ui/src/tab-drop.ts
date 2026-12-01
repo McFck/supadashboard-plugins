@@ -24,8 +24,10 @@ export function laneOf(viewport: HTMLElement, source: Item) {
 function insertion(tab: Item, { x, y }: Point, horizontal: boolean, edge?: Move['side']): Drop {
   const box = tab.node.getBoundingClientRect();
   const parent = tab.node.parentElement;
-  const singleRow = parent && !getComputedStyle(parent).gridTemplateRows.trim().includes(' ');
-  const axis = horizontal && singleRow ? 'x' : 'y';
+  const style = parent ? getComputedStyle(parent) : null;
+  const singleRow = style ? !style.gridTemplateRows.trim().includes(' ') : false;
+  const multiColumn = style ? style.gridTemplateColumns.trim().includes(' ') : false;
+  const axis = (horizontal && singleRow) || (!horizontal && multiColumn) ? 'x' : 'y';
   const before = axis === 'x' ? x < box.left + box.width / 2 : y < box.top + box.height / 2;
   return { anchor: tab.id, axis, side: edge ?? (before ? 'before' : 'after') };
 }

@@ -48,6 +48,7 @@
 <button
   bind:this={pad}
   type="button"
+  data-swipe-x="true"
   class="tile-content browser-touchpad"
   style:--touchpad-background={background}
   aria-label="Browser touchpad"

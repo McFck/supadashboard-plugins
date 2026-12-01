@@ -1,7 +1,8 @@
 // Guards the extension's trust boundaries: the pairing proof the Rust bridge checks, page media reports and website URLs.
 import { createHmac } from 'node:crypto';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { answer, isMedia, isPointerDone, isUnpairFrame, website } from './extension/protocol.js';
+import { mediaSuspended, suspendMedia } from './extension/suspend.js';
 
 const extension = 'cnojhdmglpjodgblffallbibdifemkop';
 globalThis.chrome = { runtime: { id: extension } };
@@ -67,4 +68,56 @@ it('a malformed or stale page acknowledgement cannot complete pointer motion', (
   expect(isPointerDone(done, 5)).toBe(false);
   expect(isPointerDone({ ...done, ok: 'true' }, 4)).toBe(false);
   expect(isPointerDone({ ...done, extra: true }, 4)).toBe(false);
+});
+
+it('suspends media without hanging on frozen, discarded or stalled tabs', async () => {
+  vi.useFakeTimers();
+  try {
+    const session = {};
+    const scripted = [];
+    const updated = [];
+    globalThis.chrome = {
+      runtime: { id: extension },
+      storage: {
+        session: {
+          get: async (k) => ({ [k]: session[k] }),
+          set: async (entries) => Object.assign(session, entries),
+        },
+      },
+      tabs: {
+        query: async () => [
+          { id: 1, url: 'https://video.example/', status: 'complete', audible: true },
+          { id: 2, url: 'https://frozen.example/', status: 'complete', frozen: true },
+          { id: 3, url: 'https://discarded.example/', status: 'complete', discarded: true },
+          { id: 4, url: 'https://hung.example/', status: 'complete', audible: true },
+        ],
+        update: async (id, change) => {
+          updated.push([id, change]);
+        },
+      },
+      scripting: {
+        executeScript: ({ target }) => {
+          scripted.push(target);
+          if (target.tabId === 1 && target.frameIds) {
+            return Promise.resolve([{ frameId: 0, result: true }]);
+          }
+          return new Promise(() => {});
+        },
+      },
+    };
+
+    const operation = suspendMedia('on');
+    await vi.advanceTimersByTimeAsync(1500);
+    await expect(operation).resolves.toBe(true);
+    expect(scripted.every((target) => target.tabId === 1 || target.tabId === 4)).toBe(true);
+    expect(updated).toEqual([[4, { muted: true }]]);
+    expect(await mediaSuspended()).toBe(true);
+    expect(session.webcompanionSuspendedMedia).toEqual({
+      1: { paused: true, muted: false },
+      4: { paused: false, muted: true },
+    });
+  } finally {
+    vi.useRealTimers();
+    globalThis.chrome = { runtime: { id: extension } };
+  }
 });

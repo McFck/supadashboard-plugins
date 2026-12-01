@@ -15,7 +15,6 @@ let backoff = 500;
 let status = 'offline';
 let sendUnpair;
 let clearing;
-let requesting;
 const errors = new Set(['code', 'expired', 'auth', 'update', 'dashboard_update', 'storage']);
 // Retrying these fast cannot help; the one-minute alarm still retries in case the other side changes.
 const lasting = new Set(['auth', 'update', 'dashboard_update']);
@@ -25,12 +24,11 @@ function report(error) {
 }
 
 async function popupState() {
-  const values = await chrome.storage.local.get([credentialKey, unpairKey]);
-  const saved = isHex(values[credentialKey], 64);
+  const { [credentialKey]: credential } = await chrome.storage.local.get(credentialKey);
+  const saved = isHex(credential, 64);
   return {
     status: status === 'offline' && !saved ? 'unpaired' : status,
     saved,
-    pending: saved && values[unpairKey] === true,
   };
 }
 
@@ -44,14 +42,13 @@ function setStatus(value) {
 }
 
 function forgetCredential(current) {
-  clearing ??= Promise.resolve(requesting)
-    .catch(report)
-    .then(() => chrome.storage.local.remove([credentialKey, unpairKey]))
+  clearing ??= chrome.storage.local
+    .remove([credentialKey, unpairKey])
     .then(async () => {
       clearTimeout(retry);
       retry = undefined;
       setStatus('unpaired');
-      current.close();
+      current?.close();
       await chrome.alarms.clear(wake).catch(report);
     })
     .finally(() => {
@@ -130,7 +127,7 @@ function connect(mode, secret) {
       reject(new Error('WebCompanion connection closed'));
       if (socket === current) {
         sendUnpair = undefined;
-        if (status === 'paired') {
+        if (status === 'paired' && !clearing) {
           setStatus('offline');
         }
         socket = undefined;
@@ -163,7 +160,7 @@ function connect(mode, secret) {
         }
         return;
       }
-      if (!isOpen()) {
+      if (!isOpen() || clearing) {
         return;
       }
       clearTimeout(deadline);
@@ -191,9 +188,6 @@ function connect(mode, secret) {
       backoff = 500;
       sendUnpair = () => send({ kind: 'unpair' });
       setStatus('paired');
-      if ((await chrome.storage.local.get(unpairKey))[unpairKey] === true) {
-        send({ kind: 'unpair' });
-      }
       resolve();
     }
     current.onmessage = ({ data }) => {
@@ -202,7 +196,7 @@ function connect(mode, secret) {
         current.close();
         return;
       }
-      if (!isOpen()) {
+      if (!isOpen() || clearing) {
         return;
       }
       try {
@@ -210,9 +204,7 @@ function connect(mode, secret) {
         if (phase.kind === 'connected') {
           if (isUnpairFrame(message, 'unpaired')) {
             void forgetCredential(current).catch(() => fail(new Error('storage')));
-          } else if (isUnpairFrame(message, 'unpairfailed')) {
-            void chrome.storage.local.remove(unpairKey).then(() => setStatus('storage'), report);
-          } else if (!clearing) {
+          } else {
             serve(message, phase, send, fail);
           }
         } else if (phase.kind === 'verifying') {
@@ -248,8 +240,7 @@ async function reconnect() {
 }
 
 async function pair(code) {
-  const { pending } = await popupState();
-  if (pending || requesting || clearing) {
+  if (clearing) {
     return popupState();
   }
   clearTimeout(retry);
@@ -282,25 +273,11 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     return true;
   }
   if (isUnpairFrame(message, 'unpair')) {
-    if (!requesting && !clearing) {
-      requesting = popupState()
-        .then(async ({ saved }) => {
-          if (saved && !clearing) {
-            await chrome.storage.local.set({ [unpairKey]: true });
-            if (!sendUnpair?.()) {
-              clearTimeout(retry);
-              retry = undefined;
-              void reconnect().catch(report);
-            }
-          }
-        })
-        .finally(() => {
-          requesting = undefined;
-        });
-    }
-    Promise.resolve(requesting ?? clearing)
+    sendUnpair?.();
+    sendUnpair = undefined;
+    forgetCredential(socket)
       .then(popupState)
-      .then(respond, () => respond({ status: 'storage', saved: true, pending: false }));
+      .then(respond, () => respond({ status: 'storage', saved: true }));
     return true;
   }
   if (!fields(message, 'code') || !isCode(message.code)) {

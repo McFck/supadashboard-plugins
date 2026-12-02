@@ -1,7 +1,7 @@
 import { activeTab, selectTab, tabOrder } from './browser.js';
 import { ensure, mediaTab } from './pages.js';
 import { fields, idInRange, website } from './protocol.js';
-import { splitTab, restoreSplitTab } from './split-tab.js';
+import { splitTab, restoreSplitTab, splitWindowMarker } from './split-tab.js';
 import { suspendMedia } from './suspend.js';
 
 const GONE = Symbol('Tab closed');
@@ -170,6 +170,8 @@ async function tabAction(action, pointer) {
       return splitTab(action);
     case 'restore_split_tab':
       return restoreSplitTab(action);
+    case 'split_window_marker':
+      return splitWindowMarker(action);
     default:
       return tabCommand(action.input, pointer);
   }
@@ -178,7 +180,7 @@ async function tabAction(action, pointer) {
 async function run(action, pointer) {
   switch (action.kind) {
     case 'check_tab_split':
-      return fields(action, 'kind');
+      return fields(action, 'kind') || (fields(action, 'kind', 'cover') && action.cover === true);
     case 'pointer':
       return pointer.dispatch(action);
     case 'tab':
@@ -188,6 +190,7 @@ async function run(action, pointer) {
     case 'move_tab_to_display':
     case 'split_tab':
     case 'restore_split_tab':
+    case 'split_window_marker':
     case 'group': {
       const command = tabCommands.then(() => tabAction(action, pointer));
       // A failed tab command is reported by its own reply and must not block the next one.

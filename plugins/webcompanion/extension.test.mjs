@@ -16,6 +16,7 @@ it('replaces a closed split tab and keeps other tabs in its window on restore', 
     tabs = tabs.filter((tab) => tab.id !== id);
   };
   vi.stubGlobal('chrome', {
+    runtime: { getURL: (file) => `chrome-extension://${extension}/${file}` },
     storage: {
       session: {
         get: (key) => ({ [key]: storage[key] }),

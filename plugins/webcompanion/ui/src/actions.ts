@@ -1,6 +1,7 @@
 import {
   ActionFailure,
   ownerAction,
+  pluginBrowser,
   runSplit,
   splitActionParams,
   type PluginApi,
@@ -11,6 +12,8 @@ import { matchDisplays } from './display-targets';
 
 type Action = Parameters<PluginApi['registerAction']>[0];
 type FixedAction = [string, string, PluginBrowserAction, string?];
+const splitTaskbarCover =
+  'splitTaskbarCover' in pluginBrowser && pluginBrowser.splitTaskbarCover === true;
 
 const splitTab: Action = {
   id: 'webcompanion.tab.split',
@@ -47,7 +50,11 @@ const splitTab: Action = {
     }
     await runSplit(args, context, {
       id: `webcompanion.tab.split:${url}`,
-      prepare: () => webCompanion.execute({ kind: 'check_tab_split' }),
+      prepare: () =>
+        webCompanion.execute({
+          kind: 'check_tab_split',
+          ...(splitTaskbarCover ? { cover: true } : {}),
+        }),
       async place(session, bounds, monitor, screens) {
         const browser = webCompanion.snapshot;
         if (browser.kind !== 'connected') {
@@ -80,6 +87,9 @@ const splitTab: Action = {
             width: x(offsetX + bounds.width) - x(offsetX),
             height: y(offsetY + bounds.height) - y(offsetY),
           },
+          ...(splitTaskbarCover && {
+            cover: { left: bounds.x, top: bounds.y, width: bounds.width, height: bounds.height },
+          }),
         });
       },
       restore: (session) => webCompanion.execute({ kind: 'restore_split_tab', session }),

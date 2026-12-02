@@ -13,6 +13,47 @@ function validBounds(bounds) {
 
 const read = async () => (await chrome.storage.session.get(key))[key];
 
+const markerUrl = (session) => `${chrome.runtime.getURL('split-window.html')}#${session}`;
+
+async function removeMarker(session) {
+  const url = markerUrl(session);
+  const tabs = await chrome.tabs.query({ windowType: 'normal' });
+  const markers = tabs.filter((tab) => (tab.pendingUrl || tab.url) === url).map((tab) => tab.id);
+  if (markers.length) {
+    await chrome.tabs.remove(markers);
+  }
+}
+
+export async function splitWindowMarker(action) {
+  if (
+    !fields(action, 'kind', 'session', 'show') ||
+    !isHex(action.session, 32) ||
+    typeof action.show !== 'boolean'
+  ) {
+    return false;
+  }
+  if (!action.show) {
+    await removeMarker(action.session);
+    return true;
+  }
+  const current = await read();
+  if (current?.session !== action.session) {
+    return false;
+  }
+  const tabs = await chrome.tabs.query({ windowId: current.window });
+  if (!tabs.some((tab) => tab.id === current.tab)) {
+    return false;
+  }
+  const url = markerUrl(action.session);
+  const marker = tabs.find((tab) => (tab.pendingUrl || tab.url) === url);
+  if (marker) {
+    await chrome.tabs.update(marker.id, { active: true });
+  } else {
+    await chrome.tabs.create({ windowId: current.window, url, active: true });
+  }
+  return true;
+}
+
 async function restore({ tab, window, origin }) {
   const tabs = await chrome.tabs.query({ windowType: 'normal' });
   if (!tabs.some((entry) => entry.id === tab && entry.windowId === window)) {
@@ -64,6 +105,7 @@ export async function restoreSplitTab(action) {
   }
   const current = await read();
   if (current?.session === action.session) {
+    await removeMarker(action.session);
     await restore(current);
     await chrome.storage.session.remove(key);
   }
@@ -102,6 +144,7 @@ export async function splitTab(action) {
     }
     await chrome.storage.session.remove(key);
   } else if (current) {
+    await removeMarker(current.session);
     await restore(current);
     await chrome.storage.session.remove(key);
   }

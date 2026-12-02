@@ -36,6 +36,8 @@ In SupaDashboard 0.2.9 or later, add **Split browser tab** to a button and enter
 first press moves a matching tab beside the dashboard or opens the URL there. The second press returns an existing
 tab to its window or closes the tab the action opened.
 
+With SupaDashboard 0.2.10 or later and the current browser extension, the split window extends over the Windows taskbar.
+
 ## If it does not connect
 
 - Keep SupaDashboard running: the extension shows **Dashboard offline** without it.

@@ -32,8 +32,14 @@ In **Layout**, add the widgets:
 
 Buttons can also open a website, switch and reopen tabs, go back, reload, scroll, and play, pause or seek video and audio.
 
+In SupaDashboard 0.2.9 or later, add **Split browser tab** to a button and enter the URL. In **Toggle** mode, the
+first press moves a matching tab beside the dashboard or opens the URL there. The second press returns an existing
+tab to its window or closes the tab the action opened.
+
 ## If it does not connect
 
 - Keep SupaDashboard running: the extension shows **Dashboard offline** without it.
 - **Pair the browser again** means the pairing was removed: generate a new code.
 - **Update extension** or **Update SupaDashboard** means the two versions do not match.
+- **Reload WebCompanion in your browser** means the split action needs the current unpacked extension. Update the
+  extension folder and click **Reload** on its browser extensions page.

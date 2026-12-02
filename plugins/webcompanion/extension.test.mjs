@@ -3,9 +3,62 @@ import { createHmac } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
 import { answer, isMedia, isPointerDone, isUnpairFrame, website } from './extension/protocol.js';
 import { mediaSuspended, suspendMedia } from './extension/suspend.js';
+import { restoreSplitTab, splitTab } from './extension/split-tab.js';
 
 const extension = 'cnojhdmglpjodgblffallbibdifemkop';
 globalThis.chrome = { runtime: { id: extension } };
+
+it('replaces a closed split tab and keeps other tabs in its window on restore', async () => {
+  const storage = {};
+  let tabs = [];
+  let nextId = 0;
+  const closeTab = (id) => {
+    tabs = tabs.filter((tab) => tab.id !== id);
+  };
+  vi.stubGlobal('chrome', {
+    storage: {
+      session: {
+        get: (key) => ({ [key]: storage[key] }),
+        set: (record) => Object.assign(storage, record),
+        remove: (key) => delete storage[key],
+      },
+    },
+    tabs: { query: () => tabs, remove: closeTab },
+    windows: {
+      create: ({ url }) => {
+        const id = ++nextId;
+        const tab = { id, url, windowId: id };
+        tabs.push(tab);
+        return { id, tabs: [tab] };
+      },
+    },
+  });
+  try {
+    const action = {
+      kind: 'split_tab',
+      session: 'a'.repeat(32),
+      url: 'https://example.org/',
+      bounds: { left: 0, top: 0, width: 800, height: 600 },
+    };
+    expect(await splitTab(action)).toBe(true);
+    const original = tabs[0];
+    closeTab(original.id);
+    expect(await splitTab(action)).toBe(true);
+    expect(tabs).toHaveLength(1);
+    const replacement = tabs[0];
+    expect(replacement.id).not.toBe(original.id);
+    expect(replacement.url).toBe(action.url);
+    const sibling = { id: 99, url: 'https://example.org/work', windowId: replacement.windowId };
+    tabs.push(sibling);
+
+    expect(await restoreSplitTab({ kind: 'restore_split_tab', session: action.session })).toBe(
+      true,
+    );
+    expect(tabs).toEqual([sibling]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 
 it('signs the same transcript as pairing.rs and accepts only the bridge proof', async () => {
   const greeting = { v: 3, mode: 'pair', nonce: 'a'.repeat(32) };

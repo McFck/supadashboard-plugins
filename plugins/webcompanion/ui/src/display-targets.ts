@@ -4,7 +4,7 @@ import type { BrowserTab } from './tabs';
 type Browser = Extract<PluginBrowserSnapshot, { kind: 'connected' }>;
 type BrowserDisplay = Browser['displays'][number];
 
-function matchDisplays(displays: BrowserDisplay[], monitors: readonly PluginDisplay[]) {
+export function matchDisplays(displays: BrowserDisplay[], monitors: readonly PluginDisplay[]) {
   const matches = new Map<BrowserDisplay, PluginDisplay>();
   const unused = new Set(monitors);
   const near = (dip: number, pixels: number, scale: number) => Math.abs(dip - pixels / scale) <= 1;

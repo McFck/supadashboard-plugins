@@ -1,13 +1,91 @@
 import {
   ActionFailure,
   ownerAction,
+  runSplit,
+  splitActionParams,
   type PluginApi,
   type PluginBrowserAction,
 } from '@supadashboard/kit';
 import { webCompanion } from './webcompanion.svelte';
+import { matchDisplays } from './display-targets';
 
 type Action = Parameters<PluginApi['registerAction']>[0];
 type FixedAction = [string, string, PluginBrowserAction, string?];
+
+const splitTab: Action = {
+  id: 'webcompanion.tab.split',
+  title: 'Split browser tab',
+  params: [
+    ...(splitActionParams ?? []),
+    { key: 'url', label: 'URL', type: 'text', visible: (args) => args.mode !== 'exit' },
+  ],
+  bindableVariable: () => 'display.split',
+  async run(args, context) {
+    if (context?.signal.aborted) {
+      return;
+    }
+    if (args.mode === 'exit') {
+      await runSplit(args, context);
+      return;
+    }
+    const input = typeof args.url === 'string' ? args.url.trim() : '';
+    let parsed: URL;
+    try {
+      parsed = new URL(input);
+    } catch {
+      throw new ActionFailure('Enter a valid HTTP or HTTPS URL');
+    }
+    const url = parsed.href;
+    if (
+      !['https:', 'http:'].includes(parsed.protocol) ||
+      parsed.username ||
+      parsed.password ||
+      input.includes('\\') ||
+      new TextEncoder().encode(url).length > 2048
+    ) {
+      throw new ActionFailure('Enter a valid HTTP or HTTPS URL');
+    }
+    await runSplit(args, context, {
+      id: `webcompanion.tab.split:${url}`,
+      prepare: () => webCompanion.execute({ kind: 'check_tab_split' }),
+      async place(session, bounds, monitor, screens) {
+        const browser = webCompanion.snapshot;
+        if (browser.kind !== 'connected') {
+          throw new ActionFailure('WebCompanion is offline');
+        }
+        const monitors = screens.map((screen) => ({
+          label: screen.name,
+          left: screen.position.x,
+          top: screen.position.y,
+          ...screen.size,
+          scaleFactor: screen.scaleFactor,
+        }));
+        const display = [...matchDisplays(browser.displays, monitors)].find(
+          ([, screen]) => screen.label === monitor.name,
+        )?.[0].bounds;
+        if (!display) {
+          throw new ActionFailure('Could not match the split display in the browser');
+        }
+        const x = (offset: number) => Math.round((offset * display.width) / monitor.size.width);
+        const y = (offset: number) => Math.round((offset * display.height) / monitor.size.height);
+        const offsetX = bounds.x - monitor.position.x;
+        const offsetY = bounds.y - monitor.position.y;
+        await webCompanion.execute({
+          kind: 'split_tab',
+          session,
+          url,
+          bounds: {
+            left: display.left + x(offsetX),
+            top: display.top + y(offsetY),
+            width: x(offsetX + bounds.width) - x(offsetX),
+            height: y(offsetY + bounds.height) - y(offsetY),
+          },
+        });
+      },
+      restore: (session) => webCompanion.execute({ kind: 'restore_split_tab', session }),
+    });
+  },
+};
 
 const fixed: FixedAction[] = [
   ['tab.next', 'Next tab', { kind: 'tab', input: 'next' }],
@@ -41,6 +119,7 @@ const fixed: FixedAction[] = [
 ];
 
 export const browserActions: Action[] = [
+  ...(typeof runSplit === 'function' ? [splitTab] : []),
   {
     id: 'webcompanion.open',
     title: 'Open website',
